@@ -234,7 +234,11 @@ export function listRecords(assetId: string): LedgerRecord[] {
      ORDER BY business_date, created_at`,
     assetId,
   );
-  return rows.map(mapRecord);
+  const bookRow = getDb().getFirstSync<{data:string}>('SELECT data FROM holding_books WHERE asset_id=?',assetId);
+  const book = bookRow ? JSON.parse(bookRow.data) as {cutover:string;stoppedAt?:string;baseline?:string} : null;
+  const completeThrough = rows.filter(row=>row.id.startsWith(`auto:${assetId}:`)).at(-1)?.business_date;
+  const firstManualValue = rows.find(row => row.type === 'TOTAL_ASSETS' && !row.id.startsWith('auto:'));
+  return rows.filter(row => !(book?.baseline==='HOLDINGS'&&row.id===firstManualValue?.id)).filter(row => !book || book.stoppedAt || row.type !== 'TRANSFER' || !completeThrough || row.business_date <= completeThrough).filter(row => row.id === firstManualValue?.id || !book || row.type !== 'TOTAL_ASSETS' || row.business_date < book.cutover || (book.stoppedAt && row.business_date > book.stoppedAt) || row.id.startsWith(`auto:${assetId}:`)).map(mapRecord);
 }
 
 export function addRecord(input: AddRecordInput): LedgerRecord {
@@ -248,6 +252,8 @@ export function addRecordBatch(
   const ids: string[] = [];
   db.withTransactionSync(() => {
     inputs.forEach((input, index) => {
+      const bookRow = db.getFirstSync<{data:string}>('SELECT data FROM holding_books WHERE asset_id=?',input.assetId);
+      if (bookRow) { const book = JSON.parse(bookRow.data) as {cutover:string;stoppedAt?:string}; if(input.businessDate >= book.cutover && (!book.stoppedAt || input.businessDate <= book.stoppedAt)) throw new Error('自动估值期间请在持仓操作中记录买卖或修改初始化'); }
       const id = Crypto.randomUUID();
       // Preserve entry order even when multiple records are saved within one millisecond.
       const timestamp = new Date(Date.now() + index).toISOString();
@@ -295,6 +301,8 @@ export function updateRecord(
   const db = getDb();
   const current = getRecord(id);
   if (!current) throw new Error('记录不存在');
+  if (db.getFirstSync('SELECT record_id FROM generated_records WHERE record_id=?',id)) throw new Error('请在持仓操作中修改来源记录');
+  if (db.getFirstSync("SELECT asset_id FROM holding_books, json_each(holding_books.data,'$.operations') AS op WHERE json_extract(op.value,'$.linkedRecordId')=? LIMIT 1",id)) throw new Error('该资金记录已关联持仓，请在持仓操作中修改');
 
   db.withTransactionSync(() => {
   db.runSync(
@@ -324,6 +332,8 @@ export function deleteRecord(id: string): void {
   db.withTransactionSync(() => {
     const record = getRecord(id);
     if (!record) return;
+    if (db.getFirstSync('SELECT record_id FROM generated_records WHERE record_id=?',id)) throw new Error('请在持仓操作中删除来源记录');
+    if (db.getFirstSync("SELECT asset_id FROM holding_books, json_each(holding_books.data,'$.operations') AS op WHERE json_extract(op.value,'$.linkedRecordId')=? LIMIT 1",id)) throw new Error('该资金记录已关联持仓，请先在持仓操作中解除关联');
     if (record.linkId) {
       db.runSync(
         'UPDATE records SET link_id = NULL WHERE link_id = ? AND id <> ?',

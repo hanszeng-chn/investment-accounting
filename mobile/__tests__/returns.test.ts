@@ -54,3 +54,9 @@ describe('returns', () => {
     expect(annualize(0.01, 0)).toBeNull();
   });
 });
+
+test('TWR includes intervening daily valuations and clear-to-zero then re-entry',()=>{
+ expect(timeWeightedReturn([
+ {date:'2025-01-01',value:'100'}, {date:'2025-01-02',value:'110'}, {date:'2025-01-03',value:'0'}, {date:'2025-01-04',value:'50'}, {date:'2025-01-05',value:'55'},
+ ],[{date:'2025-01-03',amount:'-110'},{date:'2025-01-04',amount:'50'}],'2025-01-01','2025-01-05')).toBeCloseTo(0.21);
+});

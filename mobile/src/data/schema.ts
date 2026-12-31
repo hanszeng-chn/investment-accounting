@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const MIGRATIONS: readonly string[] = [
   `
@@ -69,5 +69,14 @@ export const MIGRATIONS: readonly string[] = [
     ON records(asset_id, business_date, created_at);
   CREATE INDEX IF NOT EXISTS idx_assets_order
     ON assets(sort_order, created_at);
+  `,
+  `
+  CREATE TABLE holding_books (asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE, data TEXT NOT NULL);
+  CREATE TABLE market_quotes (instrument_id TEXT NOT NULL, date TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(instrument_id,date));
+  CREATE TABLE corporate_actions (id TEXT PRIMARY KEY, instrument_id TEXT NOT NULL, data TEXT NOT NULL);
+  CREATE TABLE valuation_snapshots (asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE, date TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(asset_id,date));
+  CREATE TABLE generated_records (record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE, asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE, kind TEXT NOT NULL, source_id TEXT NOT NULL, UNIQUE(asset_id,kind,source_id));
+  CREATE TABLE market_sync (key TEXT PRIMARY KEY, data TEXT NOT NULL);
+  ALTER TABLE benchmark_points ADD COLUMN source TEXT NOT NULL DEFAULT 'LEGACY_UNVERIFIED';
   `,
 ];

@@ -5,10 +5,17 @@ import { MIGRATIONS, SCHEMA_VERSION } from './schema';
 
 declare global {
   var __changqianDb: SQLiteDatabase | undefined;
+  var __changqianSchemaVersion: number | undefined;
 }
 
 export function getDb(): SQLiteDatabase {
-  if (globalThis.__changqianDb) return globalThis.__changqianDb;
+  if (globalThis.__changqianDb) {
+    if (globalThis.__changqianSchemaVersion !== SCHEMA_VERSION) {
+      migrate(globalThis.__changqianDb);
+      globalThis.__changqianSchemaVersion = SCHEMA_VERSION;
+    }
+    return globalThis.__changqianDb;
+  }
 
   const db = openDatabaseSync('changqian.db');
   db.execSync('PRAGMA journal_mode = WAL;');
@@ -16,6 +23,7 @@ export function getDb(): SQLiteDatabase {
   migrate(db);
   ensureLedgerId(db);
   globalThis.__changqianDb = db;
+  globalThis.__changqianSchemaVersion = SCHEMA_VERSION;
   return db;
 }
 

@@ -17,7 +17,7 @@ let sqlite: DatabaseType;
 beforeEach(() => {
   sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys=ON;');
-  sqlite.exec(MIGRATIONS[0]);
+  for (const migration of MIGRATIONS) sqlite.exec(migration);
   mockDb = {
     runSync: (sql, ...args) => sqlite.prepare(sql).run(...args),
     getFirstSync: (sql, ...args) => sqlite.prepare(sql).get(...args),

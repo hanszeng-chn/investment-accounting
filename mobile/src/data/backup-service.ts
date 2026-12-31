@@ -1,4 +1,5 @@
 import * as Crypto from 'expo-crypto';
+import { exportMarket, restoreMarket } from './holdings-service';
 import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
@@ -17,6 +18,7 @@ interface BenchmarkRow {
   code: string;
   date: string;
   value: string;
+  source?: string;
 }
 
 export interface RestoreSummary {
@@ -71,11 +73,15 @@ export async function readAndValidateBackup(uri: string): Promise<BackupPayload>
   return parsed;
 }
 
-export function restoreBackup(payload: BackupPayload): RestoreSummary {
+export function restoreBackup(input: BackupPayload): RestoreSummary {
+  const payload = backupSchema.parse(input);
+  if (payload.schemaVersion > BACKUP_SCHEMA_VERSION) throw new Error('不支持的备份版本');
+  if (payload.schemaVersion === 2 && !payload.market) throw new Error('备份缺少持仓数据');
   const db = getDb();
   const warnings: string[] = [];
 
   db.withTransactionSync(() => {
+    db.execSync('DELETE FROM generated_records; DELETE FROM valuation_snapshots; DELETE FROM holding_books; DELETE FROM market_quotes; DELETE FROM corporate_actions; DELETE FROM market_sync;');
     db.execSync('DELETE FROM transfer_links;');
     db.execSync('DELETE FROM group_members;');
     db.execSync('DELETE FROM records;');
@@ -154,12 +160,15 @@ export function restoreBackup(payload: BackupPayload): RestoreSummary {
 
     for (const point of payload.benchmarkPoints) {
       db.runSync(
-        'INSERT INTO benchmark_points (code, date, value) VALUES (?, ?, ?)',
+        'INSERT INTO benchmark_points (code, date, value, source) VALUES (?, ?, ?, ?)',
         point.code,
         point.date,
         point.value,
+        point.source ?? 'LEGACY_UNVERIFIED',
       );
     }
+
+    if (payload.market) restoreMarket(payload.market);
 
     db.runSync(
       "INSERT INTO meta (key, value) VALUES ('ledger_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -186,6 +195,7 @@ export function restoreBackup(payload: BackupPayload): RestoreSummary {
 export function buildPayload(): Omit<BackupPayload, 'checksum'> {
   const db = getDb();
   return {
+    market: exportMarket(),
     format: 'changqian-ledger',
     schemaVersion: BACKUP_SCHEMA_VERSION,
     appVersion: '0.1.0',
@@ -218,7 +228,7 @@ export function buildPayload(): Omit<BackupPayload, 'checksum'> {
         .map((row) => [row.key, row.value]),
     ),
     benchmarkPoints: db.getAllSync<BenchmarkRow>(
-      'SELECT code, date, value FROM benchmark_points ORDER BY code, date',
+      'SELECT code, date, value, source FROM benchmark_points ORDER BY code, date',
     ),
   };
 }

@@ -1,0 +1,73 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow,noarchive"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src blob:; img-src data: blob:; base-uri 'none'; form-action 'none'"><title>投资看板 · 解锁</title><style>
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e7edf7;font-family:system-ui,-apple-system,sans-serif}main{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px}.card{width:min(100%,420px);padding:36px 28px;background:#152033;border:1px solid #2c3c54;border-radius:20px}h1{font-size:26px;margin:0 0 12px}p{color:#a7b5ca;line-height:1.7;font-size:14px}label{display:block;margin:26px 0 10px;font-size:14px}input,button{font:inherit;width:100%;padding:14px;border-radius:10px}input{background:#0b1424;border:1px solid #425574;color:#fff}*:focus,*:focus-visible{outline:none!important;box-shadow:none!important}button{margin-top:16px;background:#65d8c3;color:#102722;border:0;cursor:pointer;font-weight:650}button:disabled{opacity:.6;cursor:wait}#error{min-height:24px;color:#ffb4ac;font-size:14px;margin:12px 0 0}small{color:#8c9cb3;line-height:1.7;display:block;margin-top:20px}
+</style></head><body><main id="gate"><section class="card"><h1>解锁投资看板</h1><p>输入密码后，在此设备上查看投资记录。</p><form id="unlock"><label for="password">访问密码</label><input id="password" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required><button id="submit" type="submit">解锁看板</button><p id="error" role="status" aria-live="polite"></p></form><small>密码仅保存在本机浏览器中（3 天内有效），不会发送到服务器。过期或清除浏览器数据后需重新解锁。</small></section></main>
+<script id="encrypted-payload" type="application/json">__ENCRYPTED_PAYLOAD__</script>
+<script>
+'use strict';
+const STORAGE_KEY='investment_dashboard_password';
+const PASSWORD_TTL_MS=3*24*60*60*1000;
+const FETCH_TIMEOUT_MS=10000;
+let payload=JSON.parse(document.getElementById('encrypted-payload').textContent);
+let cloudStatus='pending';
+function fetchLatestWithTimeout(){
+ const ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+ const timer=ctrl&&typeof setTimeout==='function'?setTimeout(()=>ctrl.abort(),FETCH_TIMEOUT_MS):null;
+ return fetch('/.netlify/functions/dashboard-payload',{cache:'no-store',signal:ctrl?ctrl.signal:undefined})
+  .then(async r=>{if(r.ok){const p=await r.json();if(p&&p.algorithm==='AES-256-GCM'){payload=p;cloudStatus='fresh';return;}}cloudStatus='fallback';})
+  .catch(()=>{cloudStatus='fallback';})
+  .finally(()=>{if(timer)clearTimeout(timer);});
+}
+const latestPayload=fetchLatestWithTimeout();
+const field=document.getElementById('password'),submit=document.getElementById('submit'),error=document.getElementById('error');
+function decodeBase64(s){
+ const bin=atob(s);const len=bin.length;const out=new Uint8Array(len);
+ for(let i=0;i<len;i++)out[i]=bin.charCodeAt(i);
+ return out;
+}
+async function gunzipBytes(bytes){
+ if(typeof DecompressionStream==='undefined')throw new Error('NO_GZIP');
+ const ds=new DecompressionStream('gzip');
+ const writer=ds.writable.getWriter();
+ writer.write(bytes);writer.close();
+ const reader=ds.readable.getReader();
+ const chunks=[];let total=0;
+ for(;;){const {value,done}=await reader.read();if(done)break;chunks.push(value);total+=value.byteLength;}
+ const merged=new Uint8Array(total);let offset=0;
+ for(const c of chunks){merged.set(c,offset);offset+=c.byteLength;}
+ return merged;
+}
+const clearSavedPassword=()=>{try{localStorage.removeItem(STORAGE_KEY);}catch{}};
+const readSavedPassword=()=>{try{const raw=localStorage.getItem(STORAGE_KEY);if(!raw)return '';const parsed=JSON.parse(raw);if(parsed&&typeof parsed.password==='string'&&typeof parsed.expiresAt==='number'&&Date.now()<parsed.expiresAt)return parsed.password;clearSavedPassword();return '';}catch{clearSavedPassword();return '';}};
+const savePassword=p=>{try{localStorage.setItem(STORAGE_KEY,JSON.stringify({password:p,expiresAt:Date.now()+PASSWORD_TTL_MS}));}catch{}};
+async function unlockWith(password,fromStorage){
+ if(submit.disabled)return;submit.disabled=true;error.textContent='';
+ try{
+  if(!globalThis.crypto||!globalThis.crypto.subtle)throw new Error('UNSUPPORTED');
+  submit.textContent=cloudStatus==='pending'?'正在拉取云端数据…':(fromStorage?'正在自动解锁…':'正在解锁…');
+  await latestPayload;
+  submit.textContent='正在本地解密…';
+  const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveKey']);
+  const key=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:decodeBase64(payload.salt),iterations:payload.iterations},material,{name:'AES-GCM',length:256},false,['decrypt']);
+  const rawBytes=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:decodeBase64(payload.iv),tagLength:128},key,decodeBase64(payload.ciphertext)));
+  const plainBytes=payload.encoding==='gzip'?await gunzipBytes(rawBytes):rawBytes;
+  const content=new TextDecoder('utf-8',{fatal:true}).decode(plainBytes);
+  if(!fromStorage)savePassword(password);
+  submit.textContent='正在渲染看板…';
+  document.open();document.write(content);document.close();
+ }catch(e){
+  if(fromStorage&&e.message!=='UNSUPPORTED'&&e.message!=='NO_GZIP')clearSavedPassword();
+  field.value='';
+  if(e.message==='UNSUPPORTED')error.textContent='请使用支持安全加密的浏览器，并通过 HTTPS 打开。';
+  else if(e.message==='NO_GZIP')error.textContent='当前浏览器版本过旧（不支持 gzip 解压），请升级系统或换用新版 Chrome/Safari。';
+  else error.textContent=fromStorage?'已保存的密码已失效，请重新输入。':'密码不正确，或加密文件已损坏。';
+  field.focus();
+ }finally{submit.disabled=false;submit.textContent='解锁看板';}
+}
+document.getElementById('unlock').addEventListener('submit',async event=>{
+ event.preventDefault();
+ const password=field.value;field.value='';
+ await unlockWith(password,false);
+});
+const savedPassword=readSavedPassword();
+if(savedPassword)unlockWith(savedPassword,true);
+</script></body></html>

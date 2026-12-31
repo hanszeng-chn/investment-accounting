@@ -1,8 +1,12 @@
 import Big from 'big.js';
+import { weeklyChartPoints } from '@/domain/chart-sampling';
+import { closingComparisonRecords } from '@/data/benchmark-series';
+import { readBook } from '@/data/holdings-service';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Alert, Pressable, Share, StyleSheet, View } from 'react-native';
-import Svg, { Line, Polyline, Text as SvgText } from 'react-native-svg';
+import { InteractiveLedgerChart } from '@/ui/components/interactive-ledger-chart';
+import { ChartSelectionReadout } from '@/ui/components/chart-selection-readout';
 import { getAssetOptions, saveAssetOptions, benchmarks } from '@/data/asset-options';
 import { RecordTimeline } from '@/ui/components/record-timeline';
 import { AnnualReturns, BenchmarkPicker } from '@/ui/components/annual-returns';
@@ -10,7 +14,7 @@ import { getSummaryGroup } from '@/data/summaries';
 import { getDb } from '@/data/db';
 import { portfolioRecords } from '@/domain/portfolio';
 import { formatUpdateDate, todayISO } from '@/domain/dates';
-import { sortRecords, summarize, valuationSeries } from '@/domain/ledger';
+import { compareRecords, sortRecords, summarize, valuationSeries } from '@/domain/ledger';
 import { formatAmount } from '@/domain/money';
 import { ASSET_TYPE_LABELS } from '@/domain/types';
 import { useLedgerStore } from '@/state/use-ledger-store';
@@ -61,8 +65,10 @@ export default function AssetDetailScreen({
         }
       : undefined
     : [...assets, ...archivedAssets].find((a) => a.id === assetId);
+  const groupCompleteDates = group?.assetIds.flatMap(id => readBook(id) ? [(recordsByAsset[id] ?? []).filter(r=>r.type==='TOTAL_ASSETS').at(-1)?.businessDate].filter((v):v is string=>!!v) : []) ?? [];
+  const groupCutoff=groupCompleteDates.sort()[0];
   const records = group
-    ? portfolioRecords(group.assetIds.map((id) => recordsByAsset[id] ?? []))
+    ? portfolioRecords(group.assetIds.map((id) => (recordsByAsset[id] ?? []).filter(r=>!groupCutoff||r.businessDate<=groupCutoff)))
     : sortRecords(recordsByAsset[assetId] ?? []);
   const [options, setOptions] = useState(() => getAssetOptions(summaryId ?? assetId));
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
@@ -72,6 +78,9 @@ export default function AssetDetailScreen({
   const [update, setUpdate] = useState(false);
   const [tab, setTab] = useState('收益率曲线');
   const [range, setRange] = useState('记账以来');
+  const [selectedChartIndex, setSelectedChartIndex] = useState<number | null>(null);
+  const [chartSelecting, setChartSelecting] = useState(false);
+  const selectChartPoint = useCallback((index: number | null) => { setSelectedChartIndex(index); setChartSelecting(index !== null); }, []);
   useFocusEffect(
     useCallback(() => {
       refreshAssets();
@@ -94,35 +103,38 @@ export default function AssetDetailScreen({
       : range === '近1年'
         ? `${Number(end.slice(0, 4)) - 1}${end.slice(4)}`
         : range === '自定义' ? customStart : '';
-  const series = [
+  const series = weeklyChartPoints([
     ...new Map(valuationSeries(records).map((p) => [p.date, p])).values(),
-  ].filter((p) => p.date >= start && (range !== '自定义' || p.date <= customEnd));
-  const chartValues = series.map((p) =>
-    tab === '累计收益曲线'
-      ? Number(p.profit ?? 0)
-      : (assetReturn(
-          records.filter((r) => r.businessDate <= p.date),
-          asset?.perspective ?? 'INVESTOR',
-        ).value ?? 0) * 100,
-  );
-  const chartUnavailable =
-    tab === '收益率曲线' &&
-    asset?.perspective === 'MANAGER' &&
-    returns.value === null;
-  const benchmarkPoints = getDb().getAllSync<{ date: string; value: string }>('SELECT date,value FROM benchmark_points WHERE code=? AND date>=? AND date<=? ORDER BY date', options.benchmark, series[0]?.date ?? '', series[series.length - 1]?.date ?? '');
-  const benchmarkValues = series.map(p => {
-    const last = benchmarkPoints.filter(b => b.date <= p.date).at(-1);
-    return last && benchmarkPoints.length > 1 && Number(benchmarkPoints[0].value) > 0 ? (Number(last.value) / Number(benchmarkPoints[0].value) - 1) * 100 : null;
+  ].filter((p) => p.date >= start && (range !== '自定义' || p.date <= customEnd)));
+  const benchmarkPoints = getDb().getAllSync<{ date: string; value: string }>("SELECT date,value FROM benchmark_points WHERE code=? AND date>=? AND date<=? AND source<>'LEGACY_UNVERIFIED' ORDER BY date", options.benchmark, series[0]?.date ?? '', series.at(-1)?.date ?? '');
+  const commonBase = benchmarkPoints.find(b => series.some(p => p.date === b.date));
+  const comparisonStart = commonBase?.date;
+  const chartValues = series.map(p => {
+    if(tab === '累计收益曲线') return p.profit === null ? null : Number(p.profit);
+    if(comparisonStart && p.date < comparisonStart) return null;
+    const rate = assetReturn(comparisonStart ? closingComparisonRecords(records,comparisonStart,p.date) : records.filter(r=>r.businessDate<=p.date), asset?.perspective ?? 'INVESTOR').value;
+    return rate === null ? null : rate * 100;
   });
+  const chartUnavailable = tab === '收益率曲线' && asset?.perspective === 'MANAGER' && returns.value === null;
+  const benchmarkCurve = commonBase ? weeklyChartPoints(benchmarkPoints.filter(p=>p.date>=commonBase.date).map(p=>({date:p.date,value:(Number(p.value)/Number(commonBase.value)-1)*100}))) : [];
+  const benchmarkValues = benchmarkCurve.map(p=>p.value);
   const expectedValues = series.map(p => (Math.pow(1 + Number(options.expectedReturn) / 100, Math.max(0, (Date.parse(p.date) - Date.parse(series[0]?.date ?? p.date)) / 86400000) / 365) - 1) * 100);
   const comparable = tab === '收益率曲线';
-  const min = Math.min(0, ...chartValues, ...(comparable ? benchmarkValues.filter((v): v is number => v !== null) : []), ...(comparable ? expectedValues : []));
-  const max = Math.max(0, ...chartValues, ...(comparable ? benchmarkValues.filter((v): v is number => v !== null) : []), ...(comparable ? expectedValues : []));
-  const chartPoints = (values: (number | null)[]) => values.map((n, i) => n === null ? null : `${34 + (i / Math.max(1, values.length - 1)) * 274},${145 - ((n - min) / (max - min || 1)) * 120}`).filter(Boolean).join(' ');
-  const points = chartPoints(chartValues);
+  const min = Math.min(0, ...chartValues.filter((v):v is number=>v!==null), ...(comparable ? benchmarkValues : []), ...(comparable ? expectedValues : []));
+  const max = Math.max(0, ...chartValues.filter((v):v is number=>v!==null), ...(comparable ? benchmarkValues : []), ...(comparable ? expectedValues : []));
+  const chosen = selectedChartIndex === null ? null : series[selectedChartIndex] ?? null;
+  const chosenBenchmarkPoint = chosen ? benchmarkPoints.findLast(p=>p.date<=chosen.date) : null;
+  const chosenBenchmark = chosenBenchmarkPoint && commonBase ? { value: (Number(chosenBenchmarkPoint.value)/Number(commonBase.value)-1)*100 } : null;
+  const selectedAssets = chosen ? Number(chosen.value) : null;
+  const selectedProfit = chosen?.profit === null || !chosen ? null : Number(chosen.profit);
+  const selectedInvested = selectedAssets !== null && selectedProfit !== null ? selectedAssets-selectedProfit : null;
+  const flowStart = chosen ? new Date(Date.parse(chosen.date)-((new Date(chosen.date).getUTCDay()+6)%7)*86400000).toISOString().slice(0,10) : '';
+  const chosenClosing = chosen ? sortRecords(records).filter(r=>r.type==='TOTAL_ASSETS'&&r.businessDate<=chosen.date).at(-1) : null;
+  const selectedFlow = chosen ? records.filter(r=>r.type==='TRANSFER'&&r.businessDate<=chosen.date&&r.businessDate>=flowStart&&(!chosenClosing||compareRecords(r,chosenClosing)<=0)).reduce((v,r)=>v.plus(r.amount),new Big(0)).toNumber() : 0;
   return (
     <Screen
       scroll
+      scrollEnabled={!chartSelecting}
       grey
       footer={
         asset && !summaryId ? (
@@ -208,7 +220,7 @@ export default function AssetDetailScreen({
               {['收益率曲线', '累计收益曲线'].map((t) => (
                 <Pressable
                   key={t}
-                  onPress={() => setTab(t)}
+                  onPress={() => {selectChartPoint(null);setTab(t);}}
                   style={[
                     s.tab,
                     {
@@ -225,13 +237,20 @@ export default function AssetDetailScreen({
                 </Pressable>
               ))}
             </View>
-            <View style={[s.row, { marginTop: 18, justifyContent: 'center', flexWrap: 'wrap' }]}>
+            <View style={{ marginTop: 18, height: 74 }}>
+              {chosen && selectedChartIndex !== null && !hiddenAmounts ? <ChartSelectionReadout
+                date={chosen.date} label={chosen.date===records.find(r=>r.type==='TOTAL_ASSETS')?.businessDate?'初始':'周汇总'}
+                percent={comparable} rateName={rateLabel} rate={chartValues[selectedChartIndex]===null?null:chartValues[selectedChartIndex]/100}
+                expected={expectedValues[selectedChartIndex]/100} benchmarkName={benchmarks.find(b=>b[0]===options.benchmark)?.[1]??''}
+                benchmark={chosenBenchmark?chosenBenchmark.value/100:null} assets={selectedAssets} invested={selectedInvested} profit={selectedProfit} flow={selectedFlow} daily={false}
+              /> : <View style={[s.row, { height: 74, justifyContent: 'center', flexWrap: 'wrap' }]}>
               <View style={[s.dot, { backgroundColor: colors.brand }]} />
               <AppText variant="caption" color={colors.textDescription}>
                 {tab === '收益率曲线' ? rateLabel : '累计收益'}
               </AppText>
               <Pressable onPress={() => setBenchmarkOpen(true)} style={s.row}><View style={[s.dot, { backgroundColor: '#865596' }]} /><AppText variant="caption" color={colors.textDescription}>{benchmarks.find(b => b[0] === options.benchmark)?.[1]}{benchmarkPoints.length < 2 ? ' · 暂无数据' : ''}</AppText><RefIcon name="down" size={12} /></Pressable>
               <View style={{ width: '100%', alignItems: 'center', marginTop: 6 }}><AppText variant="caption" color={colors.textSub}>··· 预期收益率</AppText></View>
+            </View>}
             </View>
             {range === '未来' ? <View style={s.chartEmpty}><AppText variant="caption" color={colors.textDescription}>按预期年化 {options.expectedReturn}% 估算 · {options.horizon} 年后</AppText><AmountText size={24} value={hiddenAmounts ? '****' : formatAmount(new Big(summary.currentValue ?? 0).times(Math.pow(1 + Number(options.expectedReturn) / 100, options.horizon)).toFixed(2))} /><AppText variant="caption" color={colors.textSub}>预期估算，不代表实际收益</AppText></View> : chartUnavailable || series.length < 2 ? (
               <View style={s.chartEmpty}>
@@ -246,41 +265,17 @@ export default function AssetDetailScreen({
                 <AppText color={colors.textSub}>金额已隐藏</AppText>
               </View>
             ) : (
-              <View style={{ marginTop: 12 }}>
-                <Svg width="100%" height={220} viewBox="0 0 320 170">
-                  {[0, 1, 2].map(i => { const value = min + (max - min) * i / 2; const y = 145 - i * 60; return <Svg key={i}><Line x1="34" x2="308" y1={y} y2={y} stroke={colors.separator} strokeWidth={0.4} strokeDasharray="2 3" /><SvgText x="30" y={y + 3} fontSize="8" fill={colors.textSub} textAnchor="end">{value.toFixed(1)}{comparable ? '%' : ''}</SvgText></Svg>; })}
-                  {comparable && benchmarkPoints.length > 1 ? <Polyline points={chartPoints(benchmarkValues)} fill="none" stroke="#865596" strokeWidth={1.5} /> : null}
-                  {comparable ? <Polyline points={chartPoints(expectedValues)} fill="none" stroke={colors.textSub} strokeWidth={1} strokeDasharray="2 3" /> : null}
-                  <Line
-                    x1="12"
-                    x2="308"
-                    y1="145"
-                    y2="145"
-                    stroke={colors.separator}
-                    strokeWidth="0.5"
-                  />
-                  <Polyline
-                    points={points}
-                    fill="none"
-                    stroke={colors.brand}
-                    strokeWidth="2"
-                  />
-                </Svg>
-                <View style={s.between}>
-                  <AppText variant="caption" color={colors.textSub}>
-                    {series[0].date.slice(5)}
-                  </AppText>
-                  <AppText variant="caption" color={colors.textSub}>
-                    {series[series.length - 1].date.slice(5)}
-                  </AppText>
-                </View>
-              </View>
+              <InteractiveLedgerChart
+                key={`${assetId}:${summaryId??''}:${tab}:${range}:${customStart}:${customEnd}:${options.benchmark}:${series.length}:${series.at(-1)?.date}`}
+                dates={series.map(p=>p.date)} values={chartValues} expected={expectedValues} benchmark={benchmarkCurve}
+                percent={comparable} min={min} max={max} selected={selectedChartIndex} onSelect={selectChartPoint}
+              />
             )}
             <View style={[s.ranges, { borderColor: colors.separator }]}>
               {['今年', '近1年', '记账以来', '未来', '自定义'].map((r) => (
                 <Pressable
                   key={r}
-                  onPress={() => { if (r === '自定义') setCustomOpen(true); else setRange(r); }}
+                  onPress={() => { selectChartPoint(null); if (r === '自定义') setCustomOpen(true); else setRange(r); }}
                   style={[
                     s.range,
                     {
@@ -306,7 +301,7 @@ export default function AssetDetailScreen({
             <View style={s.between}><AppText variant="bodyLarge">资产构成</AppText><Pressable onPress={() => Alert.alert('资产构成', '期末金额 = 期初金额 + 期间净投入 + 收益。投入和转出按已保存的资金进出记录汇总。')}><AppText variant="caption" color={colors.textSub}>记账以来⌄</AppText></Pressable></View>
             <Composition records={records} hidden={hiddenAmounts} />
           </Card>
-          <BenchmarkPicker visible={benchmarkOpen} selected={options.benchmark} onClose={() => setBenchmarkOpen(false)} onSelect={code => { const value = { ...options, benchmark: code }; setOptions(value); saveAssetOptions(summaryId ?? assetId, value); }} />
+          <BenchmarkPicker visible={benchmarkOpen} selected={options.benchmark} onClose={() => setBenchmarkOpen(false)} onSelect={code => { selectChartPoint(null); const value = { ...options, benchmark: code }; setOptions(value); saveAssetOptions(summaryId ?? assetId, value); }} />
           <Sheet visible={customOpen} onClose={() => setCustomOpen(false)} title="自定义时间范围"><AppText>开始日期</AppText><DateField value={customStart} onChange={setCustomStart} /><AppText>结束日期</AppText><DateField value={customEnd} onChange={setCustomEnd} /><Button title="确定" disabled={customStart > customEnd} onPress={() => { setRange('自定义'); setCustomOpen(false); }} /></Sheet>
           {group ? (
             <Card style={s.card}>

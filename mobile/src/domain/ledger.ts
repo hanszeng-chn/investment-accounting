@@ -12,6 +12,7 @@ export function compareRecords(a: LedgerRecord, b: LedgerRecord): number {
   if (a.businessDate !== b.businessDate) {
     return a.businessDate < b.businessDate ? -1 : 1;
   }
+  if (a.type === 'TOTAL_ASSETS' && b.type === 'TOTAL_ASSETS' && a.id.startsWith('auto:') !== b.id.startsWith('auto:')) return a.id.startsWith('auto:') ? 1 : -1;
   if (a.createdAt !== b.createdAt) {
     return a.createdAt < b.createdAt ? -1 : 1;
   }

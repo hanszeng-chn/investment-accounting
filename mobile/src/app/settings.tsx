@@ -73,7 +73,7 @@ export default function SettingsScreen() {
           长钱账本
         </AppText>
         <AppText variant="caption" color={colors.textDescription} style={styles.aboutText}>
-          本地离线记账，数据只保存在这台设备上。首版仅支持人民币。
+          账本保存在本机；行情更新时联网请求公开数据源。首版仅支持人民币。
         </AppText>
         <AppText variant="caption" color={colors.textDescription} style={styles.aboutText}>
           版本 0.1.0

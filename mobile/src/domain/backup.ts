@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { marketBackupSchema } from './holdings';
 
 export const BACKUP_FORMAT = 'changqian-ledger';
-export const BACKUP_SCHEMA_VERSION = 1;
+export const BACKUP_SCHEMA_VERSION = 2;
 
 const amountSchema = z.string().regex(/^-?\d+(\.\d+)?$/, '金额格式无效');
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式无效');
@@ -55,6 +56,7 @@ const benchmarkPointSchema = z.object({
   code: z.string().min(1),
   date: isoDateSchema,
   value: z.string(),
+  source: z.string().optional(),
 });
 
 export const backupSchema = z.object({
@@ -70,6 +72,7 @@ export const backupSchema = z.object({
   groupMembers: z.array(groupMemberSchema),
   preferences: z.record(z.string(), z.string()),
   benchmarkPoints: z.array(benchmarkPointSchema),
+  market: marketBackupSchema.optional(),
   checksum: z.string().optional(),
 });
 

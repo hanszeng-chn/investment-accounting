@@ -1,8 +1,8 @@
 import Big from 'big.js';
 import type { ThemeColors } from './theme';
-import { sortRecords } from '@/domain/ledger';
-import { calculateReturn, type ReturnResult } from '@/domain/returns';
-import type { LedgerRecord, Perspective } from '@/domain/types';
+import { compareRecords, sortRecords } from '../domain/ledger';
+import { calculateReturn, type ReturnResult } from '../domain/returns';
+import type { LedgerRecord, Perspective } from '../domain/types';
 
 export function assetReturn(
   records: readonly LedgerRecord[],
@@ -31,7 +31,7 @@ export function assetReturn(
     startValue: first.amount,
     endValue: last.amount,
     flows: ordered
-      .filter((r) => r.type === 'TRANSFER')
+      .filter((r) => r.type === 'TRANSFER' && compareRecords(r, first) > 0 && compareRecords(r, last) <= 0)
       .map((r) => ({ date: r.businessDate, amount: r.amount })),
     valuations: valuations.map((r) => ({
       date: r.businessDate,

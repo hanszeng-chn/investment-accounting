@@ -3,6 +3,8 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
+import { AppState } from 'react-native';
+import { maybeSync } from '@/data/holdings-service';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -22,7 +24,6 @@ export default function RootLayout() {
   });
   const [databaseReady] = useState(() => {
     getDb();
-    useLedgerStore.getState().hydrate();
     return true;
   });
 
@@ -31,6 +32,14 @@ export default function RootLayout() {
       void SplashScreen.hideAsync();
     }
   }, [fontsLoaded, fontError, databaseReady]);
+
+  useEffect(() => {
+    useLedgerStore.getState().hydrate();
+    const update = () => { void maybeSync()?.then(() => useLedgerStore.getState().reloadAfterRestore()).catch(() => undefined); };
+    update();
+    const listener = AppState.addEventListener('change', state => { if (state === 'active') update(); });
+    return () => listener.remove();
+  }, []);
 
   if ((!fontsLoaded && !fontError) || !databaseReady) return null;
 

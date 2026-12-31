@@ -76,22 +76,24 @@ export function timeWeightedReturn(
   const startValue = valuationByDate.get(startDate);
   if (!startValue) return null;
 
-  const boundaryDates = Array.from(
-    new Set([...flows.map((flow) => flow.date), endDate]),
-  ).sort();
+  const boundaryDates = Array.from(new Set([
+    ...valuations.filter(v => v.date > startDate && v.date <= endDate).map(v => v.date),
+    ...flows.filter(f => f.date > startDate && f.date <= endDate).map(f => f.date), endDate,
+  ])).sort();
   let previousValue = new Big(startValue);
   let linked = new Big(1);
-
   for (const date of boundaryDates) {
     const endValue = valuationByDate.get(date);
-    if (!endValue) return null;
-    const dayFlow = flows
-      .filter((flow) => flow.date === date)
-      .reduce((total, flow) => total.plus(new Big(flow.amount)), new Big(0));
-    const valueBeforeFlow = new Big(endValue).minus(dayFlow);
-    if (previousValue.lte(0) || valueBeforeFlow.lte(0)) return null;
-    linked = linked.times(valueBeforeFlow.div(previousValue));
-    previousValue = new Big(endValue);
+    if (endValue === undefined) return null;
+    const dayFlow = flows.filter(f => f.date === date).reduce((v,f) => v.plus(f.amount),new Big(0));
+    const current = new Big(endValue), beforeFlow = current.minus(dayFlow);
+    if (current.lt(0) || beforeFlow.lt(0)) return null;
+    if (previousValue.eq(0)) {
+      if (!beforeFlow.eq(0) || current.lt(0)) return null;
+    } else {
+      linked = linked.times(beforeFlow.div(previousValue));
+    }
+    previousValue = current;
   }
 
   const result = linked.minus(1);
